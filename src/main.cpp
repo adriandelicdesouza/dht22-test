@@ -2,6 +2,7 @@
 #include <DHT.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <HTTPClient.h>
 #include "secrets.h"
 #include "web_page.h"
 
@@ -19,7 +20,9 @@ static WebServer server(80);
 static float lastTempC = NAN;
 static float lastHumidity = NAN;
 static unsigned long lastReadMs = 0;
-static const unsigned long READ_INTERVAL_MS = 2000;  // DHT22 allows at most one read per 2 s
+static unsigned long lastUploadMs = 0;
+static const unsigned long READ_INTERVAL_MS = 2000;     // DHT22 allows at most one read per 2 s
+static const unsigned long UPLOAD_INTERVAL_MS = 10000;  // send to hardware.delicsouza.com every 10 s
 
 static void readSensor() {
   float h = dht.readHumidity();
@@ -32,6 +35,24 @@ static void readSensor() {
   lastTempC = t;
   lastReadMs = millis();
   Serial.printf("Temp: %.1f C  Humidity: %.1f %%\n", t, h);
+}
+
+// POSTs the latest reading as JSON to the site. Skipped if no reading yet.
+static void uploadReading() {
+  if (isnan(lastTempC) || WiFi.status() != WL_CONNECTED) return;
+
+  HTTPClient http;
+  http.begin(HUB_URL);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-API-Key", HUB_API_KEY);
+
+  String body = "{\"tempC\":" + String(lastTempC, 1) +
+                ",\"humidity\":" + String(lastHumidity, 1) + "}";
+  int code = http.POST(body);
+  if (code != 200 && code != 201) {
+    Serial.printf("Upload failed, HTTP %d\n", code);
+  }
+  http.end();
 }
 
 static void handleRoot() {
@@ -80,5 +101,10 @@ void loop() {
   if (millis() - lastReadMs >= READ_INTERVAL_MS || lastReadMs == 0) {
     readSensor();
     if (lastReadMs == 0) lastReadMs = millis();  // avoid retrying every loop before first success
+  }
+
+  if (millis() - lastUploadMs >= UPLOAD_INTERVAL_MS) {
+    uploadReading();
+    lastUploadMs = millis();
   }
 }
